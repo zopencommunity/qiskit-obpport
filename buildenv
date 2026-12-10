@@ -1,0 +1,107 @@
+# bump: qiskit-obp-version /QISKIT_OBP_VERSION="(.*)"/ https://github.com/Qiskit/qiskit-obp.git|*
+QISKIT_OBP_VERSION="0.3.0"
+
+###
+### Build control file for the qiskit-obp port
+###
+### PURE PYTHON PORT: operator backpropagation — reduce circuit depth by
+### backpropagating observables through circuit layers. Dependencies all
+### z/OS-native (qiskit, numpy, qiskit-ibm-runtime, matplotlib).
+###
+
+export ZOPEN_PROJECT_NAME="qiskit-obp"
+export ZOPEN_BUILD_LINE="STABLE"
+export ZOPEN_STABLE_URL="https://github.com/Qiskit/qiskit-obp.git"
+export ZOPEN_STABLE_TAG="${QISKIT_OBP_VERSION}"
+export ZOPEN_STABLE_DEPS="check_python coreutils"
+export ZOPEN_DEV_URL="https://github.com/Qiskit/qiskit-obp.git"
+export ZOPEN_DEV_DEPS="check_python coreutils"
+export ZOPEN_CATEGORIES="development library"
+export ZOPEN_RUNTIME_DEPS="check_python"
+
+export ZOPEN_COMP=skip
+export ZOPEN_BUILD_SYSTEM="Python"
+export ZOPEN_BOOTSTRAP="skip"
+export ZOPEN_CONFIGURE="skip"
+
+export ZOPEN_PYTHON_VERSIONS="${ZOPEN_PYTHON_VERSIONS:-3.12}"
+export ZOPEN_PYTHON_3_12="${ZOPEN_PYTHON_3_12:-/usr/lpp/IBM/cyp/v3r12/pyz/bin/python3.12}"
+
+QOBP_WHEELS_DIR="${QOBP_WHEELS_DIR:-/tmp/zopen_local_wheels}"
+
+zopen_get_version() {
+  echo "${QISKIT_OBP_VERSION}"
+}
+
+zopen_python_test() {
+  if [ -d "${QOBP_WHEELS_DIR}" ]; then
+    pip install --disable-pip-version-check --no-warn-script-location --no-deps \
+      ${QOBP_WHEELS_DIR}/qiskit-*.whl \
+      ${QOBP_WHEELS_DIR}/rustworkx-*.whl \
+      ${QOBP_WHEELS_DIR}/orjson-*.whl \
+      ${QOBP_WHEELS_DIR}/samplomatic-*.whl \
+      ${QOBP_WHEELS_DIR}/qiskit_ibm_runtime-*.whl \
+      ${QOBP_WHEELS_DIR}/qiskit_mitigation-*.whl || return 1
+  fi
+  pip install --disable-pip-version-check --no-warn-script-location \
+    --extra-index-url https://repo.zopen.community/pypi/wheels/simple/ \
+    --only-binary numpy --only-binary scipy --only-binary rustworkx --only-binary pandas \
+    --only-binary pydantic-core --only-binary cryptography --only-binary cffi \
+    --only-binary pycparser \
+    numpy scipy dill stevedore typing-extensions pandas \
+    requests urllib3 python-dateutil websocket-client pybase64 \
+    ibm-cloud-sdk-core ibm-platform-services ibm-quantum-schemas \
+    requests-ntlm ntlm-auth || return 1
+  qobp_dir="/tmp/qiskit_obp_chk_$$"
+  rm -rf "${qobp_dir}"; mkdir -p "${qobp_dir}"
+  qobp_rc=0
+  qobp_script="${qobp_dir}/smoke.py"
+  cat > "${qobp_script}" <<'SMOKEEOF'
+from qiskit_addon_obp import backpropagate
+from qiskit.quantum_info import SparsePauliOp
+from qiskit import QuantumCircuit
+
+# real operator backpropagation: consume a layered circuit into the
+# observable (depth reduction -- the addon's purpose)
+n = 4
+qc = QuantumCircuit(n)
+for i in range(n):
+    qc.h(i)
+qc.cx(0, 1)
+qc.cx(1, 2)
+qc.cx(2, 3)
+obs = SparsePauliOp.from_list([('I' * (n - 1) + 'Z', 1.0)])
+new_obs, remaining, metadata = backpropagate(obs, [qc])
+assert len(new_obs) >= 1
+assert len(remaining) == 0
+assert len(new_obs[0]) >= 1
+print('SMOKE_TOTAL=1 ok: qiskit_obp backpropagate (obs terms: %d, circuit fully consumed)' % len(new_obs[0]))
+SMOKEEOF
+  chtag -tc ISO8859-1 "${qobp_script}" 2>/dev/null
+  (cd "${qobp_dir}" && python smoke.py) || qobp_rc=$?
+  rm -rf "${qobp_dir}"
+  return ${qobp_rc}
+}
+
+zopen_check_results() {
+  dir="$1"
+  pfx="$2"
+  chk="$1/$2_check.log"
+  passed=$(grep -c "SMOKE_TOTAL=1 ok" "${chk}" 2>/dev/null); passed=${passed:-0}
+  runs=$(grep -c "SMOKE_TOTAL=" "${chk}" 2>/dev/null); runs=${runs:-0}
+  interpreters=$(grep -c "Running tests with Python" "${chk}" 2>/dev/null); interpreters=${interpreters:-0}
+  failures=$((runs - passed))
+  [ "${runs}" -lt "${interpreters}" ] && failures=$((failures + interpreters - runs))
+  echo "actualFailures:${failures}"
+  echo "totalTests:${runs}"
+  echo "expectedFailures:0"
+  echo "expectedTotalTests:1"
+}
+
+zopen_append_to_env() {
+  cat <<END
+if [ ! -z "\$ZOPEN_IN_ZOPEN_BUILD" ]; then
+  export ZOPEN_EXTRA_CFLAGS="\${ZOPEN_EXTRA_CFLAGS} -I\${PWD}/include"
+fi
+END
+}
